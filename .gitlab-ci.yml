@@ -1,0 +1,21 @@
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
+
+variables:
+  GIT_DEPTH: "0"
+  RELEASE_TAG: "v0.3.3"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+release_windows:
+  tags:
+    - saas-windows-medium-amd64
+  resource_group: windows-release
+  timeout: 1h
+  script:
+    - powershell -NoProfile -ExecutionPolicy Bypass -File .gitlab/ci/release.ps1
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 1 week
