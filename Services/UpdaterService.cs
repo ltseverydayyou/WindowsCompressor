@@ -159,7 +159,7 @@ finally {
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("WindowsCompressor-Updater/0.3.3");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("WindowsCompressor-Updater/0.3.4");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         return client;
     }
