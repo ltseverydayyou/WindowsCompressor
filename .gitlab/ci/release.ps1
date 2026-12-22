@@ -36,53 +36,7 @@ $files = @('Compressor.exe')
 $lines = @($files | ForEach-Object { "{0}  {1}" -f (Get-FileHash "dist/$_" -Algorithm SHA256).Hash.ToLowerInvariant(), $_ })
 [IO.File]::WriteAllLines((Join-Path $root 'dist/SHA256SUMS.txt'), [string[]]$lines, (New-Object Text.UTF8Encoding($false)))
 $files += 'SHA256SUMS.txt'
-$headers = @{ 'JOB-TOKEN' = $env:CI_JOB_TOKEN }
-$base = "$env:CI_API_V4_URL/projects/$env:CI_PROJECT_ID"
-$releaseUrl = "$base/releases/$tag"
-function Read-Release {
-    try { return Invoke-RestMethod -Uri $releaseUrl -Headers $headers }
-    catch {
-        if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { return $null }
-        throw
-    }
-}
-$release = Read-Release
-$links = @()
-foreach ($name in $files) {
-    $path = Join-Path $root "dist/$name"
-    $url = "$base/packages/generic/windows-compressor/$version/$name"
-    $check = Join-Path $root ".tools/check-$name"
-    $found = $true
-    try { Invoke-WebRequest -Uri $url -Headers $headers -UseBasicParsing -OutFile $check }
-    catch {
-        if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { $found = $false }
-        else { throw }
-    }
-    if (-not $found) {
-        Invoke-RestMethod -Method Put -Uri $url -Headers $headers -ContentType 'application/octet-stream' -InFile $path | Out-Null
-        Invoke-WebRequest -Uri $url -Headers $headers -UseBasicParsing -OutFile $check
-    }
-    if ((Get-FileHash $path -Algorithm SHA256).Hash -ne (Get-FileHash $check -Algorithm SHA256).Hash) { throw "Published checksum mismatch for $name. Use a new version if replacing an existing binary." }
-    $links += @{ name = $name; url = $url; direct_asset_path = "/$name"; link_type = 'package' }
-    Write-Host "Uploaded and verified $name"
-}
-if ($null -eq $release) {
-    $body = @{ name = "WindowsCompressor $tag"; tag_name = $tag; ref = $env:CI_COMMIT_SHA; description = "Self-contained Windows x64 executable. Download and run Compressor.exe; no separate .NET installation is required.`n`nThis release moves automatic updates to GitLab and includes SHA-256 checksums."; assets = @{ links = $links } } | ConvertTo-Json -Depth 8
-    Invoke-RestMethod -Method Post -Uri "$base/releases" -Headers $headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($body)) | Out-Null
-} else {
-    foreach ($link in $links) {
-        $old = @($release.assets.links | Where-Object { $_.name -eq $link.name })
-        $body = $link | ConvertTo-Json
-        if ($old.Count -eq 0) {
-            Invoke-RestMethod -Method Post -Uri "$releaseUrl/assets/links" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
-        } elseif ($old[0].url -ne $link.url -or -not $old[0].direct_asset_url) {
-            Invoke-RestMethod -Method Put -Uri "$releaseUrl/assets/links/$($old[0].id)" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
-        }
-    }
-}
-$release = Read-Release
-foreach ($name in $files) {
-    $link = @($release.assets.links | Where-Object { $_.name -eq $name })
-    if ($link.Count -ne 1 -or -not $link[0].direct_asset_url) { throw "The release is missing $name." }
-}
-Write-Host "Published $env:CI_PROJECT_URL/-/releases/$tag"
+$ref = git rev-parse HEAD
+if ($LASTEXITCODE) {throw 'Cannot determine source revision'}
+gh release create $tag dist/Compressor.exe dist/SHA256SUMS.txt --repo ltseverydayyou/WindowsCompressor --target $ref --title "Windows Compressor $tag" --notes "Windows x64 standalone executable and SHA-256 checksum."
+if ($LASTEXITCODE) {throw 'GitHub release failed'}
