@@ -1,7 +1,7 @@
 {
   "project": "ltseverydayyou/WindowsCompressor",
-  "commit": "5249f93ccb5bc1ec58a5ccdfd3691346f0da88d7",
+  "commit": "2386a073adb9cb8f8171c3c622e02db575be66a6",
   "ref": "main",
-  "publisher": "termux-github",
-  "deployed_at": "2026-12-21T12:10:53.269229+00:00"
+  "publisher": "windows-github",
+  "deployed_at": "2026-12-22T17:12:10.217248+00:00"
 }

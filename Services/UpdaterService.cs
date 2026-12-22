@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Net.Http;
 using System.Reflection;
 using System.Text.Json;
@@ -6,11 +7,11 @@ using System.Text.Json.Serialization;
 
 namespace WindowsCompressor.Services;
 
-public sealed record UpdateInfo(Version Version, string Tag, string DownloadUrl);
+public sealed record UpdateInfo(Version Version, string Tag, string DownloadUrl, string Digest);
 
 public sealed class UpdaterService
 {
-    private const string LatestReleaseApi = "https://gitlab.com/api/v4/projects/87649088/releases/permalink/latest";
+    private const string LatestReleaseApi = "https://api.github.com/repos/ltseverydayyou/WindowsCompressor/releases/latest";
     private static readonly HttpClient Http = CreateClient();
 
     public Version CurrentVersion => Assembly.GetEntryAssembly()?.GetName().Version ?? new Version(0, 0, 0, 0);
@@ -21,23 +22,27 @@ public sealed class UpdaterService
         response.EnsureSuccessStatusCode();
 
         await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-        var release = await JsonSerializer.DeserializeAsync<GitLabRelease>(stream, cancellationToken: token).ConfigureAwait(false);
-        if (release is null || !TryParseVersion(release.TagName, out var latestVersion) || latestVersion <= CurrentVersion)
+        var release = await JsonSerializer.DeserializeAsync<GitHubRelease>(stream, cancellationToken: token).ConfigureAwait(false);
+        if (release is null || release.Draft || release.Prerelease || !TryParseVersion(release.TagName, out var latestVersion) || latestVersion <= CurrentVersion)
             return null;
 
-        var asset = release.Assets.Links.FirstOrDefault(x => x.Name.Equals("Compressor.exe", StringComparison.OrdinalIgnoreCase));
-        if (asset is null)
+        var asset = release.Assets?.FirstOrDefault(x => x.Name == "Compressor.exe" && x.State == "uploaded");
+        if (asset is null || !IsValid(release.TagName, asset.Url, asset.Digest))
             return null;
 
-        var url = string.IsNullOrWhiteSpace(asset.DirectAssetUrl) ? asset.Url : asset.DirectAssetUrl;
-        if (string.IsNullOrWhiteSpace(url))
-            return null;
-
-        return new UpdateInfo(latestVersion, release.TagName, url);
+        return new UpdateInfo(latestVersion, release.TagName, asset.Url, asset.Digest);
     }
+
+    private static bool IsValid(string tag, string url, string digest) =>
+        System.Text.RegularExpressions.Regex.IsMatch(tag, @"\Av?\d+(?:\.\d+){1,3}\z") &&
+        url == $"https://github.com/ltseverydayyou/WindowsCompressor/releases/download/{tag}/Compressor.exe" &&
+        digest is not null && System.Text.RegularExpressions.Regex.IsMatch(digest, @"\Asha256:[a-f0-9]{64}\z");
 
     public async Task DownloadAndRestartAsync(UpdateInfo update, IProgress<double>? progress, CancellationToken token)
     {
+        if (!IsValid(update.Tag, update.DownloadUrl, update.Digest))
+            throw new InvalidDataException("Invalid GitHub release file or checksum.");
+
         var currentExe = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(currentExe) || !File.Exists(currentExe))
             throw new InvalidOperationException("Unable to locate the running Compressor executable.");
@@ -76,6 +81,13 @@ public sealed class UpdaterService
 
         if (new FileInfo(downloadedExe).Length < 1024 * 1024)
             throw new InvalidOperationException("The downloaded update is unexpectedly small.");
+
+        await using (var file = File.OpenRead(downloadedExe))
+        {
+            var hash = await SHA256.HashDataAsync(file, token).ConfigureAwait(false);
+            if (!string.Equals("sha256:" + Convert.ToHexString(hash), update.Digest, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Compressor.exe failed the GitHub SHA-256 check.");
+        }
 
         var script = BuildUpdaterScript(Environment.ProcessId, downloadedExe, currentExe, updaterScript);
         await File.WriteAllTextAsync(updaterScript, script, token).ConfigureAwait(false);
@@ -147,35 +159,38 @@ finally {
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("WindowsCompressor-Updater/0.3.3");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("WindowsCompressor-Updater/0.3.4");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         return client;
     }
 
-    private sealed class GitLabRelease
+    private sealed class GitHubRelease
     {
         [JsonPropertyName("tag_name")]
         public string TagName { get; init; } = string.Empty;
 
+        [JsonPropertyName("draft")]
+        public bool Draft { get; init; }
+
+        [JsonPropertyName("prerelease")]
+        public bool Prerelease { get; init; }
+
         [JsonPropertyName("assets")]
-        public GitLabAssets Assets { get; init; } = new();
+        public List<GitHubAsset> Assets { get; init; } = [];
     }
 
-    private sealed class GitLabAssets
-    {
-        [JsonPropertyName("links")]
-        public List<GitLabAsset> Links { get; init; } = [];
-    }
-
-    private sealed class GitLabAsset
+    private sealed class GitHubAsset
     {
         [JsonPropertyName("name")]
         public string Name { get; init; } = string.Empty;
 
-        [JsonPropertyName("url")]
+        [JsonPropertyName("browser_download_url")]
         public string Url { get; init; } = string.Empty;
 
-        [JsonPropertyName("direct_asset_url")]
-        public string DirectAssetUrl { get; init; } = string.Empty;
+        [JsonPropertyName("state")]
+        public string State { get; init; } = string.Empty;
+
+        [JsonPropertyName("digest")]
+        public string Digest { get; init; } = string.Empty;
     }
 }
